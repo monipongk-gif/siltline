@@ -677,7 +677,8 @@ class Market:
                             self.heat.append(book[1])
                             msg["heat"] = book[1]
                 if self.dirty and beat % PACE == 0:
-                    msg["bars"] = [self.shown(self.bars[m]) for m in self.dirty if m in self.bars]
+                    msg["bars"] = [self.shown(self.bars[m]) for m in self.dirty
+                                   if m in self.bars and self.bars[m].first is not None]
                     self.dirty = set()
                 if self.new_tape:
                     msg["tape"], self.new_tape = self.new_tape, []

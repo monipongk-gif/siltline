@@ -91,13 +91,17 @@ class Rest:
 class FuturesBar(Bar):
     """A minute that also keeps its exact dollar volume, to compare with Deribit's candle."""
 
-    __slots__ = ("usd", "n", "again")
+    __slots__ = ("usd", "n", "again", "blocks")
 
     def __init__(self, m):
         super().__init__(m)
         self.usd = 0.0
         self.n = 0
         self.again = 0.0
+        self.blocks = []        # deals agreed privately: listed, but never part of the candle
+
+    def out(self):
+        return {**super().out(), "blk": self.blocks}
 
 
 class FuturesMarket(Market):
@@ -250,6 +254,11 @@ class FuturesMarket(Market):
 
     def put(self, bar, t):
         usd, ticks = float(t["amount"]), self.ticks(t["price"])
+        if t.get("block_trade_id"):
+            # Block trades never touched the order book, and Deribit leaves them out of its candles.
+            bar.blocks.append((ticks, round(usd / t["price"], 8), int(t["direction"] == "buy"), t["timestamp"], round(usd)))
+            bar.n += 1
+            return
         bar.add(t["trade_seq"], ticks, usd / t["price"], t["direction"] == "buy", t["timestamp"],
                 ticks // self.row, usd)
         bar.usd += usd
@@ -287,7 +296,8 @@ class FuturesMarket(Market):
             if self.last_id is None:            # too much was missed, so everything starts again
                 self.spawn(self.load_history(seq, t["timestamp"], self.epoch))
         self.last_id = seq
-        self.detector.trade(t["timestamp"], self.ticks(t["price"]), t["amount"] / t["price"], t["direction"] == "buy", float(t["amount"]))
+        if not t.get("block_trade_id"):
+            self.detector.trade(t["timestamp"], self.ticks(t["price"]), t["amount"] / t["price"], t["direction"] == "buy", float(t["amount"]))
         bar = self.bar_for(t)
         if bar:
             self.put(bar, t)
@@ -297,8 +307,9 @@ class FuturesMarket(Market):
     def show(self, t):
         """The live streaks and the big-trade list show trades as they happen, never old ones."""
         row = self.row_of(t)
-        self.flow.append([round(row[5], 2), row[4], row[2], row[1]])
-        if row[5] >= BIG_USD:
+        block = int(bool(t.get("block_trade_id")))
+        self.flow.append([round(row[5], 2), row[4], row[2], row[1], block])
+        if row[5] >= BIG_USD and not block:
             self.tape.append(row)
             self.new_tape.append(row)
 
@@ -486,6 +497,9 @@ class FuturesMarket(Market):
                 return
             bar, k = self.bars.get(m), official.get(m)
             if bar is None or k is None or bar.n != seen[m]:
+                continue
+            if bar.first is None and not k[5]:
+                bar.state = 1                   # only block trades in this minute
                 continue
             if not self.same(bar, k):
                 # Do not guess: rebuild the minute from the trade history and test again.
