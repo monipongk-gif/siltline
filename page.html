@@ -40,9 +40,10 @@ html{scroll-padding-top:70px;scroll-behavior:smooth}
 #found{padding-bottom:36px}.two2{display:grid;grid-template-columns:1fr 1fr;gap:28px 48px;margin-top:20px}.two2 h3{margin:0;font-size:17px;font-weight:500}.two2 .list{height:300px;margin-top:10px}.f{padding:9px 0;border-bottom:1px solid var(--line);font-size:15px}.f b{font-weight:700}.f span{display:block;color:var(--soft);font-size:14px}@media(max-width:760px){.two2{grid-template-columns:minmax(0,1fr)}}
 .three{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr);gap:28px 32px;margin-top:20px}.three h3,.gx h3{margin:0 0 8px;font-size:17px;font-weight:500}
 #orders{background:var(--deep);padding-block:36px}.q{display:grid;grid-template-columns:84px minmax(0,1fr) 62px;gap:8px;height:24px;align-items:center;font-size:14px}.q div{display:flex;gap:2px;height:18px}.q i{min-width:2px;border-radius:1px}.q b{font-weight:500;text-align:right}.qa i{background:var(--pink)}.qb i{background:var(--sky)}
-.o{display:grid;grid-template-columns:70px 74px 1fr 1fr;gap:6px;padding:4px 0;border-bottom:1px solid var(--lift);font-size:14px}.o span:nth-child(n+3){text-align:right}.o .bid{color:var(--sky)}.o .ask{color:var(--pink)}.list{height:590px;overflow:auto}
+.o{display:grid;grid-template-columns:64px 70px minmax(0,.8fr) minmax(0,1.2fr);white-space:nowrap;gap:6px;padding:4px 0;border-bottom:1px solid var(--lift);font-size:14px}.o span:nth-child(n+3){text-align:right}.o .bid{color:var(--sky)}.o .ask{color:var(--pink)}.list{height:590px;overflow:hidden auto;scrollbar-width:thin;padding-right:6px}
 #gamma{padding-block:36px}.gx{display:grid;grid-template-columns:minmax(0,280px) minmax(0,1fr);gap:24px 48px;margin-top:20px}.gx dl{margin:0;display:grid;gap:18px;align-content:start}.gx dt{color:var(--soft);font-size:15px}.gx dd{margin:0;font-size:32px;font-weight:300;letter-spacing:-.02em}
 .g{display:grid;grid-template-columns:76px minmax(0,1fr) minmax(0,1fr) 72px;align-items:center;height:24px;font-size:14px}.g i{display:block;height:18px}.g .n{justify-self:end;background:var(--pink)}.g .p{background:var(--sky)}.g>div{display:grid}.g b{font-weight:500;text-align:right}.g.at{background:var(--lift);outline:1px solid #fff}.warn{background:var(--lift);padding:10px 14px;color:#fff;margin-top:14px}
+@media(max-width:1200px){.three{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.three>div:first-child{grid-column:1/-1}}
 @media(max-width:900px){.three,.gx{grid-template-columns:minmax(0,1fr)}.list{height:320px}.gx dl{grid-template-columns:1fr 1fr}}
 #state{padding:10px max(3vw,16px);background:var(--lift);font-size:15px}#state.bad{background:var(--pink);color:#061a2e;font-weight:500}
 #foot{background:var(--deep);padding-block:14px}
@@ -88,7 +89,7 @@ footer{background:var(--deep);padding-block:28px}footer p{font-size:14px;max-wid
 </div></section>
 
 <section id="found"><div class="in"><h2>Refilled orders and sudden bursts</h2><p id="dnote"></p><div class="two2" id="dbody" hidden><div><h3>Refilled at one price</h3><p>Possible iceberg orders.</p><div id="dr" class="list" tabindex="0"></div></div><div><h3>Bursts through a high or low</h3><p>Possible stop runs.</p><div id="db" class="list" tabindex="0"></div></div></div></div></section>
-<section id="orders"><div class="in"><h2>Single orders</h2><p id="onote"></p><div class="three" id="obody" hidden><div><h3>Every order at the best prices</h3><div id="oq"></div></div><div><h3>Biggest waiting orders</h3><div id="obig"></div></div><div><h3>Latest changes to large orders</h3><div id="oev" class="list" tabindex="0"></div></div></div></div></section>
+<section id="orders"><div class="in"><h2>Single orders</h2><p id="onote"></p><div class="three" id="obody" hidden><div><h3>Every order at the best prices</h3><div id="oq"></div></div><div><h3>Biggest waiting orders, and time seen</h3><div id="obig"></div></div><div><h3>Latest changes to large orders</h3><div id="oev" class="list" tabindex="0"></div></div></div></div></section>
 <section id="gamma"><div class="in"><h2>Options gamma by strike</h2><p id="gnote"></p><div id="gbody" hidden><p class="warn" id="gwarn"></p><div class="gx"><dl id="gstat"></dl><div><label style="margin-bottom:12px">Expiry<select id="gexp"></select></label><div id="grow"></div></div></div></div></div></section>
 
 <section id="how"><div class="in"><h2>How to read the footprint</h2><dl>
@@ -120,14 +121,18 @@ const clock=(t,s)=>new Date(t).toLocaleTimeString('en-GB',s?{hour:'2-digit',minu
 const coin=()=>sym.replace(/USD[TC]$|-PERPETUAL$/,''),fut=()=>sym.endsWith('-PERPETUAL'),venue=()=>fut()?'Deribit':'Binance',nameOf=s=>s.endsWith('-PERPETUAL')?s.slice(0,-10)+' futures':s.replace(/(USD[TC])$/,' / $1');
 
 const connect=()=>{view.off=0;lastPx=null;drops.length=0;hits.length=0;if(ws){ws.onclose=null;ws.close()}D=S=geo=null;need=true;ptr=null;blank();state();
- const w=ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/live?symbol='+sym);
- w.onmessage=e=>{if(w!==ws)return;heard=performance.now();const m=JSON.parse(e.data);S=m.s;
+ if(!slow){let up=false;const w=ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/live?symbol='+sym),t=setTimeout(()=>{if(!up)w.close()||lost(w,true)},6000);
+  w.onopen=()=>{up=true;clearTimeout(t)};w.onmessage=e=>{if(w===ws)take(JSON.parse(e.data))};w.onclose=()=>{clearTimeout(t);lost(w,!up)}}
+ else{const w=ws={close(){}},id=Math.random().toString(36).slice(2)+Date.now().toString(36),s=sym;(async()=>{while(w===ws){try{const r=await fetch('/poll?symbol='+s+'&id='+id);if(!r.ok)throw 0;const l=await r.json();if(w!==ws)return;l.forEach(take)}catch{lost(w,false);return}await new Promise(f=>setTimeout(f,300))}})()}};
+/* if live connections are blocked, ask for the same messages over plain web requests */
+let slow=false;const lost=(w,blocked)=>{if(w!==ws)return;slow=blocked;ws=null;MK=null;tiles();state();setTimeout(()=>{if(!ws)connect()},blocked?0:1500)};
+const take=m=>{heard=performance.now();S=m.s;
+
   if(m.k==='all'){D={...m,map:new Map(m.bars.map(b=>[b.m,b])),lad:null};rows();tape();perp();found()}
   else if(m.k==='new'&&D){for(const b of m.bars||[])D.map.set(b.m,b);for(const k of[...D.map.keys()].sort((a,b)=>a-b).slice(0,-240))D.map.delete(k);
    if(m.heat){D.heat.push(m.heat);if(D.heat.length>1800)D.heat.shift();drawHm()}if((m.bars||[]).some(b=>b.big.length))tape();if(m.lad){D.lad=m.lad;ladder()}if(m.liq){const q=new Map((D.liq||[]).concat(m.liq).map(x=>[x[0],x]));D.liq=[...q.values()].sort((a,b)=>a[0]-b[0]).slice(-1000);tape()}if(m.perp){D.perp=m.perp;perp()}if(m.det){const q=new Map(((D.det&&D.det.findings)||[]).concat(m.det.findings).map(x=>[x.id,x]));D.det={...m.det,findings:[...q.values()].slice(-100)};found()}}
   if(m.flow&&D)flow(m.flow);if('mk'in m){MK=m.mk;tiles()}
   state();need=true};
- w.onclose=()=>{if(w===ws){ws=null;MK=null;tiles();state();setTimeout(()=>{if(!ws)connect()},1500)}}};
 const blank=()=>{$('price').textContent='–';$('price').className='';$('pname').textContent=nameOf(sym)+' on '+venue();$('perp').hidden=$('tliq').hidden=!fut();$('perp').innerHTML='';found();$('rate').textContent=$('tilt').textContent='';$('sold').textContent='Sold';$('bought').textContent='Bought';for(const e of $('push').children)e.style.width='0';drawCv();$('lad').innerHTML='';$('tape').innerHTML='';drawHm();document.title='Siltline live order flow'};
 const isLive=()=>ws&&S&&S.live&&S.quiet<5&&performance.now()-heard<4000;
 const state=()=>{const e=$('state');let t,bad=false,ck='';
@@ -229,7 +234,7 @@ const drawO=o=>{const live=o&&o.live;$('obody').hidden=!live;if(!live){$('onote'
  const m=Math.max(...o.bids.concat(o.asks).map(l=>l[1])),row=(l,c)=>`<div class="q ${c}"><span>${n2(l[0])}</span><div>${l[2].map(v=>`<i style="width:${v/m*100}%"></i>`).join('')}</div><b>${qty(l[1])}</b></div>`;
  $('oq').innerHTML=o.asks.slice().reverse().map(l=>row(l,'qa')).join('')+`<p style="padding:6px 0;font-size:14px">Sellers above, buyers below, in ${coin()}</p>`+o.bids.map(l=>row(l,'qb')).join('');
  const ago=s=>s<90?Math.round(s)+' s':s<5400?Math.round(s/60)+' min':(s/3600).toFixed(1)+' h';
- $('obig').innerHTML=o.biggest.map(b=>`<div class="o"><span class="${b[1]}">${b[1]==='bid'?'Buy':'Sell'}</span><span>${qty(b[3])}</span><span>${n2(b[2])}</span><span>seen ${ago(b[4])}</span></div>`).join('');
+ $('obig').innerHTML=o.biggest.map(b=>`<div class="o"><span class="${b[1]}">${b[1]==='bid'?'Buy':'Sell'}</span><span>${qty(b[3])}</span><span>${n2(b[2])}</span><span>${ago(b[4])}</span></div>`).join('');
  $('oev').innerHTML=o.events.length?o.events.slice().reverse().map(e=>`<div class="o"><span>${clock(e[0],true)}</span><span class="${e[2]}">${e[1][0].toUpperCase()+e[1].slice(1)}</span><span>${qty(e[4])}</span><span>${n2(e[3])}</span></div>`).join(''):'<p>None yet.</p>'};
 const usdS=v=>{const a=Math.abs(v),s=v>0?'+$':v<0?'−$':'$';return s+(a>=1e9?(a/1e9).toFixed(2)+'bn':a>=1e6?(a/1e6).toFixed(1)+'M':a>=1e3?(a/1e3).toFixed(0)+'K':a.toFixed(0))};
 const drawG=()=>{const g=G,live=g&&g.live;$('gbody').hidden=!live;if(!live){$('gnote').textContent=g?'Not live: '+g.why:'Connecting to Deribit';return}

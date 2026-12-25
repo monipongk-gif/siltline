@@ -703,20 +703,63 @@ async def gamma(request):
     return source(request, "gamma", coin, lambda: Gamma(request.app["api"].session, coin))
 
 
+def join(app, symbol):
+    """Add one viewer to a market, starting its feed if needed. The first message is everything so far."""
+    markets = app["markets"]
+    if symbol not in markets:
+        kind = FuturesMarket if symbol in FUTURES else Market
+        markets[symbol] = kind(app["api"], symbol, app["board"])
+        app["running"][symbol] = asyncio.create_task(markets[symbol].run())
+    m, inbox = markets[symbol], asyncio.Queue(maxsize=300)
+    inbox.put_nowait(m.snapshot())
+    m.clients.add(inbox)
+    return m, inbox
+
+
+async def poll(request):
+    """The same messages as /live, for networks and browsers that block WebSockets."""
+    symbol, who = request.query.get("symbol"), request.query.get("id", "")
+    if symbol not in SYMBOLS + FUTURES or not 8 <= len(who) <= 40:
+        raise web.HTTPNotFound()
+    pollers = request.app["pollers"]
+    if who not in pollers:
+        if len(pollers) >= 100:
+            raise web.HTTPServiceUnavailable()
+        pollers[who] = [*join(request.app, symbol), 0.0]
+    m, inbox, _ = pollers[who]
+    pollers[who][2] = time.monotonic()
+    out = []
+    try:
+        out.append(await asyncio.wait_for(inbox.get(), 1))
+        while not inbox.empty():
+            out.append(inbox.get_nowait())
+    except asyncio.TimeoutError:
+        out.append({"k": "wait", "symbol": symbol, "s": m.status()} if m.tick is None else {"k": "new", "s": m.status()})
+    if None in out:                     # too far behind: the next request starts clean
+        pollers.pop(who, None)
+        m.clients.discard(inbox)
+        out = [x for x in out if x is not None]
+    answer = web.json_response(out, headers={"Cache-Control": "no-store"})
+    answer.enable_compression()
+    return answer
+
+
+async def forget_pollers(app):
+    while True:
+        await asyncio.sleep(5)
+        for who, (m, inbox, last) in list(app["pollers"].items()):
+            if time.monotonic() - last > 15:
+                m.clients.discard(inbox)
+                app["pollers"].pop(who, None)
+
+
 async def live(request):
     symbol = request.query.get("symbol", SYMBOLS[0])
     if symbol not in SYMBOLS + FUTURES:
         raise web.HTTPNotFound()
     ws = web.WebSocketResponse(heartbeat=20, compress=True)
     await ws.prepare(request)
-    markets = request.app["markets"]
-    if symbol not in markets:
-        kind = FuturesMarket if symbol in FUTURES else Market
-        markets[symbol] = kind(request.app["api"], symbol, request.app["board"])
-        request.app["running"][symbol] = asyncio.create_task(markets[symbol].run())
-    m, inbox = markets[symbol], asyncio.Queue(maxsize=300)
-    inbox.put_nowait(m.snapshot())
-    m.clients.add(inbox)
+    m, inbox = join(request.app, symbol)
 
     async def send():
         while True:
@@ -744,8 +787,8 @@ async def lifespan(app):
     connector = aiohttp.TCPConnector(ssl=context)
     async with aiohttp.ClientSession(connector=connector, trust_env=True) as session:
         app["api"], app["markets"], app["board"] = Api(session), {}, Board(session)
-        app["feeds"], app["running"] = {}, {}
-        tasks = [asyncio.create_task(app["board"].run())]
+        app["feeds"], app["running"], app["pollers"] = {}, {}, {}
+        tasks = [asyncio.create_task(app["board"].run()), asyncio.create_task(forget_pollers(app))]
         if HOSTED:
             tasks.append(asyncio.create_task(rest_when_idle(app)))
         yield
@@ -761,6 +804,7 @@ def make_app():
     app.router.add_get("/", page)
     app.router.add_get("/symbols", symbols)
     app.router.add_get("/live", live)
+    app.router.add_get("/poll", poll)
     app.router.add_get("/orders", orders)
     app.router.add_get("/gamma", gamma)
     return app
