@@ -30,6 +30,10 @@ SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT"]
 REST = ["https://data-api.binance.vision", "https://api.binance.com"]
 STREAM = ["wss://data-stream.binance.vision", "wss://stream.binance.com:9443"]
 
+# Price steps read from Binance's exchangeInfo on 25 December 2026. Used only when Binance's request limit
+# blocks that question at start, and checked against Binance's answer as soon as it is allowed again.
+TICKS = {"BTCUSDT": "0.01", "ETHUSDT": "0.01", "SOLUSDT": "0.01", "BNBUSDT": "0.1", "XRPUSDT": "0.0001", "DOGEUSDT": "0.00001"}
+
 HISTORY = 60            # minutes of real past trades loaded at start
 KEEP = 240              # minutes of candles kept in memory
 HEAT_SECONDS = 1800     # seconds of order book history kept in memory
@@ -80,7 +84,7 @@ class Api:
                             print(f"{host}{path} answered {r.status}: {(await r.text())[:300]}", flush=True)
                             error = RuntimeError(f"Binance answered {r.status}")
                             continue
-                        if int(r.headers.get("X-MBX-USED-WEIGHT-1M", 0)) > 4500:
+                        if int(r.headers.get("X-MBX-USED-WEIGHT-1M", 0)) > (3000 if HOSTED else 4500):
                             self.wait_until = time.monotonic() + 15
                         answer = await r.json()
                         self.best = i
@@ -191,6 +195,8 @@ class Market:
         self.clients = set()
         self.tick = self.row = self.heat_row = None
         self.error = ""
+        self.unconfirmed = False
+        self.joined = None          # the minute we joined in, incomplete until history arrives
         self.connected = False
         self.heard = 0.0            # local clock, only used to notice silence
         self.trade_heard = self.book_heard = 0.0
@@ -221,18 +227,17 @@ class Market:
     async def run(self):
         while self.tick is None:
             try:
-                info = (await self.api.get("/api/v3/exchangeInfo", symbol=self.symbol))["symbols"][0]
-                tick = next(f["tickSize"] for f in info["filters"] if f["filterType"] == "PRICE_FILTER")
-                price = float((await self.api.get("/api/v3/ticker/price", symbol=self.symbol))["price"])
-                self.digits = len(tick.rstrip("0").partition(".")[2])
-                self.per_unit = 1 / float(tick)
-                self.row = max(1, round(nice(price * 2e-5) * self.per_unit))
-                self.heat_row = max(1, round(nice(price * 1e-4) * self.per_unit))
-                self.tick = float(tick)
+                tick = await self.official_tick()
+                self.set_tick(tick, float((await self.api.get("/api/v3/ticker/price", symbol=self.symbol))["price"]))
                 self.error = ""
             except Exception as e:
-                self.error = f"Cannot reach Binance: {e or type(e).__name__}"
-                await asyncio.sleep(3)
+                self.error = f"Cannot reach Binance: {str(e) or type(e).__name__}"
+                now = self.board.rows.get(self.symbol) if self.board.out() else None
+                if now and self.symbol in TICKS:    # the live stream works, so start with that
+                    self.set_tick(TICKS[self.symbol], float(now[0]))
+                    self.unconfirmed = True
+                else:
+                    await asyncio.sleep(3)
         for c in list(self.clients):
             c.put_nowait(self.snapshot())
         self.loops = [asyncio.create_task(self.check_loop()), asyncio.create_task(self.publish_loop())]
@@ -273,6 +278,30 @@ class Market:
             self.drop_book()
             fails += 1
             await asyncio.sleep(min(fails, 8))
+
+    async def official_tick(self):
+        info = (await self.api.get("/api/v3/exchangeInfo", symbol=self.symbol))["symbols"][0]
+        return next(f["tickSize"] for f in info["filters"] if f["filterType"] == "PRICE_FILTER")
+
+    def set_tick(self, tick, price):
+        self.digits = len(tick.rstrip("0").partition(".")[2])
+        self.per_unit = 1 / float(tick)
+        self.row = max(1, round(nice(price * 2e-5) * self.per_unit))
+        self.heat_row = max(1, round(nice(price * 1e-4) * self.per_unit))
+        self.tick = float(tick)
+
+    async def confirm_tick(self):
+        """We started from a stored price step: make sure Binance still uses it."""
+        tick = await self.official_tick()
+        self.unconfirmed = False
+        if float(tick) != self.tick:
+            self.set_tick(tick, float(self.board.rows[self.symbol][0]))
+            self.reset_trades()
+            self.drop_book()
+            self.heat.clear()
+            self.tape.clear()
+            for c in list(self.clients):
+                self.offer(c, self.snapshot())
 
     def stop(self):
         for t in self.loops:
@@ -318,6 +347,7 @@ class Market:
                 self.gaps += 1
                 asyncio.create_task(self.fill_gap(self.last_id + 1, a - 1, self.epoch))
         if self.last_id is None:
+            self.joined = t["T"] // MINUTE
             asyncio.create_task(self.load_history(a, t["T"], self.epoch))
         self.last_id = a
         self.put(self.bar_for(t), t)
@@ -385,6 +415,7 @@ class Market:
             return
         self.merge(earlier)
         self.ready = True
+        self.dirty.add(m)
 
         async def one(minute):
             bar = await self.fetch_minute(minute)
@@ -419,6 +450,11 @@ class Market:
         """Compare every finished minute with the official Binance candle."""
         while True:
             await asyncio.sleep(2)
+            if self.unconfirmed:
+                try:
+                    await self.confirm_tick()
+                except Exception:
+                    pass
             if not self.ready or self.gaps or not self.connected:
                 continue
             if self.last_id is not None and time.monotonic() - self.trade_heard > 10:
@@ -595,13 +631,20 @@ class Market:
         return {"live": self.connected, "quiet": round(time.monotonic() - self.heard, 1) if self.heard else None,
                 "book": self.synced and time.monotonic() - self.book_heard <= 5, "gaps": self.gaps, "now": self.now, "err": self.error,
                 "ok": done.count(1), "bad": done.count(2), "done": len(done),
-                "loading": self.loaded < HISTORY - 1}
+                "loading": self.loaded < HISTORY - 1,
+                "limit": max(0, round(self.api.wait_until - time.monotonic())) if self.detects and self.api else 0}
+
+    def shown(self, b):
+        d = b.out()
+        if b.m == self.joined and not self.ready:
+            d["st"] = 3         # started in the middle of this minute, so it is not the whole candle
+        return d
 
     def snapshot(self):
         if self.tick is None:
             return {"k": "wait", "symbol": self.symbol, "s": self.status()}
         return {"k": "all", "symbol": self.symbol, "tick": self.tick, "digits": self.digits, "row": self.row,
-                "heatRow": self.heat_row, "bars": [b.out() for b in self.bars.values() if b.first is not None],
+                "heatRow": self.heat_row, "bars": [self.shown(b) for b in self.bars.values() if b.first is not None],
                 "tape": list(self.tape), "heat": list(self.heat), "s": self.status(),
                 "det": self.detector.out() if self.detects else None}
 
@@ -629,7 +672,7 @@ class Market:
                             self.heat.append(book[1])
                             msg["heat"] = book[1]
                 if self.dirty and beat % PACE == 0:
-                    msg["bars"] = [self.bars[m].out() for m in self.dirty if m in self.bars]
+                    msg["bars"] = [self.shown(self.bars[m]) for m in self.dirty if m in self.bars]
                     self.dirty = set()
                 if self.new_tape:
                     msg["tape"], self.new_tape = self.new_tape, []
