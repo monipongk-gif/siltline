@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: siltline
+    runtime: python
+    plan: free
+    region: singapore
+    buildCommand: pip install -r requirements.txt
+    startCommand: python siltline.py
+    healthCheckPath: /symbols
