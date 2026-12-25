@@ -101,7 +101,7 @@ class FuturesBar(Bar):
 
 
 class FuturesMarket(Market):
-    detects = False     # the detector's timing rules were made for Binance's two streams
+    limited = False
 
     def __init__(self, api, symbol, board):
         self.rest = None
@@ -287,6 +287,7 @@ class FuturesMarket(Market):
             if self.last_id is None:            # too much was missed, so everything starts again
                 self.spawn(self.load_history(seq, t["timestamp"], self.epoch))
         self.last_id = seq
+        self.detector.trade(t["timestamp"], self.ticks(t["price"]), t["amount"] / t["price"], t["direction"] == "buy", float(t["amount"]))
         bar = self.bar_for(t)
         if bar:
             self.put(bar, t)
@@ -296,7 +297,7 @@ class FuturesMarket(Market):
     def show(self, t):
         """The live streaks and the big-trade list show trades as they happen, never old ones."""
         row = self.row_of(t)
-        self.flow.append([round(row[5], 2), row[4]])
+        self.flow.append([round(row[5], 2), row[4], row[2], row[1]])
         if row[5] >= BIG_USD:
             self.tape.append(row)
             self.new_tape.append(row)
@@ -320,6 +321,7 @@ class FuturesMarket(Market):
         first = self.last_id + 1
         if upto < first:
             return
+        self.detector.reset()                   # never judge from incomplete data
         if upto - first + 1 > MAX_GAP:
             self.reset_trades()
             for c in list(self.clients):
@@ -503,6 +505,9 @@ class FuturesMarket(Market):
                     # The candle can be a little late, so wait longer each time before calling it wrong.
                     bar.tries, bar.again = tries, time.monotonic() + 5 * tries
                     bar.state = 2 if tries >= 3 else 0
+                    if bar.state == 2:
+                        print(f"{self.symbol} minute {m} differs: ours {[bar.o, bar.h, bar.l, bar.c, bar.v, bar.usd, bar.n]}, "
+                              f"official {k}, trades {[[t['trade_seq'], t['timestamp'] % MINUTE, t['price'], t['amount'], t.get('block_trade_id'), t.get('combo_id')] for t in trades][-60:]}", flush=True)
                     self.dirty.add(m)
                     continue
             bar.state = 1
@@ -549,6 +554,7 @@ class FuturesMarket(Market):
         self.now = max(self.now, e["timestamp"])
         self.book_heard = time.monotonic()
         if e.get("type") == "snapshot":
+            self.detector.reset()
             self.bids, self.asks = {}, {}
         elif not self.synced:
             return                              # changes are useless until the snapshot arrives
@@ -563,6 +569,7 @@ class FuturesMarket(Market):
                     side[self.ticks(price)] = amount / price
         self.book_id, self.synced = e["change_id"], True
         self.book_ready.set()
+        self.detector.book(e["timestamp"], self.bids, self.asks)
 
     # ---- mark, index, funding and open interest ----------------------------------------
 

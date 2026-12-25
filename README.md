@@ -33,7 +33,11 @@ The page opens at http://localhost:8000. Press Ctrl+C in the terminal to stop.
 - **Footprint:** volume sold and bought at each price. The last 60 minutes of real trades load when you start.
 - **Order book history:** starts filling when you open the app. Binance does not give out past order books for free, so this chart is empty at first.
 - **Order ladder and big trades:** what is waiting now, and what just traded.
-- **Refilled orders and bursts:** possible icebergs and stop runs on the Binance spot markets. They are estimates. The app needs 10 minutes of live data first, and again after each lost connection.
+- **VWAP, value area, delta divergence:** calculated from the loaded trades. "Set start point" makes them start from a candle you choose.
+- **Cells:** show sold and bought, total volume, or delta.
+- **All trades:** every trade as it happens.
+- **Ladder change:** how much waiting size changed at each price in 10 seconds.
+- **Refilled orders and bursts:** possible icebergs and stop runs. They are estimates. The app needs 10 minutes of live data first, and again after each lost connection.
 - **Single orders:** each block is one order. "Unknown" means the data cannot prove whether it was filled or cancelled.
 - **Gamma:** calculated from option prices and open interest. It assumes how dealers are positioned, which nobody publishes.
 - **Check:** each finished minute is compared with the exchange's own candle (open, high, low, close and volume, plus buy volume on Binance). The page shows how many match. A minute that does not match is rebuilt, and marked if it still differs.

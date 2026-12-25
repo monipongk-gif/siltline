@@ -110,13 +110,14 @@ class Api:
 class Bar:
     """One minute of trades. Prices are whole ticks, so there is no rounding drift."""
 
-    __slots__ = ("m", "first", "last", "o", "h", "l", "c", "v", "bv", "cells", "big", "state", "tries", "full")
+    __slots__ = ("m", "first", "last", "o", "h", "l", "c", "v", "bv", "cells", "big", "state", "tries", "full", "pv")
 
     def __init__(self, m):
         self.m = m
         self.first = self.last = None
         self.o = self.h = self.l = self.c = 0
         self.v = self.bv = 0.0
+        self.pv = 0.0       # price times quantity, for the exact volume-weighted average price
         self.cells = {}
         self.big = []
         self.state = 0      # 0 not checked yet, 1 matches Binance's candle, 2 does not
@@ -137,6 +138,7 @@ class Bar:
         cell = self.cells.setdefault(row, [0.0, 0.0])
         cell[buy] += qty
         self.v += qty
+        self.pv += usd
         if buy:
             self.bv += qty
         if usd >= BIG_USD:
@@ -144,7 +146,7 @@ class Bar:
 
     def out(self):
         return {
-            "m": self.m, "o": self.o, "h": self.h, "l": self.l, "c": self.c, "st": self.state,
+            "m": self.m, "o": self.o, "h": self.h, "l": self.l, "c": self.c, "st": self.state, "v": round(self.v, 8), "pv": round(self.pv, 4),
             "cells": [[r, round(s, 8), round(b, 8)] for r, (s, b) in self.cells.items()],
             "big": self.big,
         }
@@ -185,6 +187,7 @@ class Board:
 
 class Market:
     detects = True      # look for refilled orders and stop-run-like bursts
+    limited = True      # uses Binance requests, which can be limited
 
     def __init__(self, api, symbol, board):
         self.detector = Detector()
@@ -352,7 +355,7 @@ class Market:
         self.last_id = a
         self.put(self.bar_for(t), t)
         usd = float(t["p"]) * float(t["q"])
-        self.flow.append([round(usd, 2), int(not t["m"])])
+        self.flow.append([round(usd, 2), int(not t["m"]), self.ticks(t["p"]), t["T"]])
         self.detector.trade(t["T"], self.ticks(t["p"]), float(t["q"]), not t["m"], usd)
         if usd >= BIG_USD:
             row = [a, t["T"], self.ticks(t["p"]), float(t["q"]), int(not t["m"]), round(usd)]
@@ -438,7 +441,7 @@ class Market:
         else:
             a.first, a.o = b.first, b.o
             a.h, a.l = max(a.h, b.h), min(a.l, b.l)
-            a.v, a.bv = a.v + b.v, a.bv + b.bv
+            a.v, a.bv, a.pv = a.v + b.v, a.bv + b.bv, a.pv + b.pv
             for r, (s, y) in b.cells.items():
                 cell = a.cells.setdefault(r, [0.0, 0.0])
                 cell[0] += s
@@ -487,6 +490,8 @@ class Market:
                     self.bars[m] = fresh
                     if not self.same(fresh, k):
                         fresh.state = 2 if fresh.tries >= 3 else 0
+                        if fresh.state == 2:
+                            print(f"{self.symbol} minute {m} differs: ours {[fresh.o, fresh.h, fresh.l, fresh.c, fresh.v, fresh.bv]}, official {k}", flush=True)
                         self.dirty.add(m)
                         continue
                 self.bars[m].state = 1
@@ -632,7 +637,7 @@ class Market:
                 "book": self.synced and time.monotonic() - self.book_heard <= 5, "gaps": self.gaps, "now": self.now, "err": self.error,
                 "ok": done.count(1), "bad": done.count(2), "done": len(done),
                 "loading": self.loaded < HISTORY - 1,
-                "limit": max(0, round(self.api.wait_until - time.monotonic())) if self.detects and self.api else 0}
+                "limit": max(0, round(self.api.wait_until - time.monotonic())) if self.limited and self.api else 0}
 
     def shown(self, b):
         d = b.out()
@@ -706,7 +711,7 @@ async def page(request):
 
 
 async def symbols(request):
-    return web.json_response({"spot": SYMBOLS, "futures": FUTURES, "orders": list(PAIRS), "gamma": COINS})
+    return web.json_response({"first": FUTURES[0] if HOSTED else SYMBOLS[0], "spot": SYMBOLS, "futures": FUTURES, "orders": list(PAIRS), "gamma": COINS})
 
 
 def source(request, kind, key, make):
