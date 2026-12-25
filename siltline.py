@@ -56,6 +56,7 @@ class Api:
         self.slots = asyncio.Semaphore(4)
         self.wait_until = 0.0
         self.best = 0
+        self.why = "Binance asked this server's internet address to wait"
 
     async def get(self, path, **params):
         error = None
@@ -63,6 +64,8 @@ class Api:
             for i in [self.best] + [i for i in range(len(REST)) if i != self.best]:
                 host = REST[i]
                 pause = self.wait_until - time.monotonic()
+                if pause > 20:
+                    raise RuntimeError(self.why + f" for {math.ceil(pause / 60)} more minutes")
                 if pause > 0:
                     await asyncio.sleep(pause)
                 try:
@@ -71,9 +74,10 @@ class Api:
                     ) as r:
                         if r.status in (418, 429):
                             self.wait_until = time.monotonic() + float(r.headers.get("Retry-After", 30))
-                            error = RuntimeError("Binance asked us to slow down")
-                            continue
+                            print(f"{host} answered {r.status}, Retry-After {r.headers.get('Retry-After')}: {(await r.text())[:300]}", flush=True)
+                            raise RuntimeError(self.why)
                         if r.status != 200:
+                            print(f"{host}{path} answered {r.status}: {(await r.text())[:300]}", flush=True)
                             error = RuntimeError(f"Binance answered {r.status}")
                             continue
                         if int(r.headers.get("X-MBX-USED-WEIGHT-1M", 0)) > 4500:
@@ -82,6 +86,7 @@ class Api:
                         self.best = i
                         return answer
                 except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+                    print(f"{host}{path}: {e!r}", flush=True)
                     error = e
         raise error or RuntimeError("No answer from Binance")
 
@@ -165,10 +170,10 @@ class Board:
                             self.heard = time.monotonic()
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as e:
+                print(f"Price stream {STREAM[n % len(STREAM)]}: {e!r}", flush=True)
             n += 1
-            await asyncio.sleep(2)
+            await asyncio.sleep(min(2 + n, 30))
 
     def out(self):
         return self.rows if self.rows and time.monotonic() - self.heard < 15 else None
